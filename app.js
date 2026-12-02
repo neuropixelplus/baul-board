@@ -76,8 +76,23 @@ const basePath = (b, code) => `${b.project_id && b.project_id !== BAUL ? project
 // ---------- auth ----------
 // Mientras arranca se ve "Cargando…"; si el servidor no contesta (sin señal, VPN) se avisa en vez de quedar en negro.
 setTimeout(() => { if (!$('#booting').hidden) $('#boot-msg').innerHTML = 'No se pudo conectar con el servidor. Revisa la señal o la VPN. <button onclick="location.reload()">Reintentar</button>'; }, 12000);
+// Enlace de invitado (#b=2-6&inv=…, se crea con `node baul.mjs invite`): entra directo con la cuenta del enlace, sin correo ni código.
+const GUEST = '@invitado.npboards';
+let guestLogin = false;
 async function boot() {
   try {
+    const h = new URLSearchParams(location.hash.slice(1)), inv = h.get('inv');
+    if (inv) {
+      h.delete('inv'); history.replaceState(null, '', '#' + h);
+      const { data: { session: cur } } = await sb.auth.getSession();
+      if (!cur || cur.user.email.endsWith(GUEST)) {
+        const [email, password] = atob(inv.replace(/-/g, '+').replace(/_/g, '/')).split(':');
+        guestLogin = true;
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        guestLogin = false;
+        if (error) return showLogin('Este enlace de invitado ya no sirve. Pide uno nuevo.');
+      }
+    }
     const { data: { session } } = await sb.auth.getSession();
     if (!session) return showLogin();
     const email = session.user.email.toLowerCase();
@@ -89,6 +104,13 @@ async function boot() {
       $('#login-form').hidden = true; $('#code-form').hidden = true; $('#switch-user').hidden = false; return;
     }
     state.me = m;
+    // Los invitados comparten cuenta: cada uno firma sus comentarios con su nombre (se pide una vez por aparato).
+    if (email.endsWith(GUEST)) {
+      let name = ''; try { name = localStorage.getItem('baul-guest-name') || ''; } catch {}
+      while (!name) name = (prompt('¿Cómo te llamas? Así firmas tus comentarios.') || '').trim();
+      try { localStorage.setItem('baul-guest-name', name); } catch {}
+      state.me = { ...m, name };
+    }
   } catch (e) { $('#boot-msg').innerHTML = `No se pudo entrar: ${esc(e.message)} <button onclick="location.reload()">Reintentar</button>`; return; }
   const m = state.me, email = m.email;
   $('#me').textContent = m.name || email;
@@ -118,7 +140,7 @@ $('#code-form').onsubmit = async e => {
 };
 $('#logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 // boot() va fuera del aviso: llamar a sb.auth dentro de onAuthStateChange se traba esperando el mismo candado.
-sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !state.me) setTimeout(boot, 0); });
+sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !state.me && !guestLogin) setTimeout(boot, 0); });
 $('#switch-user').onclick = async () => { await sb.auth.signOut(); location.hash = ''; location.reload(); };
 
 // ---------- proyectos y tableros ----------
